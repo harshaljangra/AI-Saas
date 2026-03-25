@@ -1,14 +1,30 @@
- import OpenAI from "openai";
- import sql from '../config/db.js'
- import { clerkClient } from "@clerk/express";
- import axios from "axios";
- import { v2 as cloudinary } from "cloudinary";
- import fs from 'fs'
- import pdf from 'pdf-parse/lib/pdf-parse.js'
- const AI = new OpenAI({
-     apiKey: process.env.GEMINI_API_KEY,
-     baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/"
- });
+ import Groq from "groq-sdk";
+import sql from '../config/db.js'
+import { clerkClient } from "@clerk/express";
+import axios from "axios";
+import { v2 as cloudinary } from "cloudinary";
+import fs from 'fs'
+import pdf from 'pdf-parse/lib/pdf-parse.js'
+
+const groq = new Groq({
+    apiKey: process.env.GROQ_API_KEY,
+});
+
+const extractErrorMessage = (error) => {
+    if (error.response?.data?.error?.message) {
+        return error.response.data.error.message;
+    }
+    if (error.response?.data?.message) {
+        return error.response.data.message;
+    }
+    return error.message || 'Unexpected error occurred';
+};
+
+const handleControllerError = (label, res, error) => {
+    console.error(`[${label}]`, error.response?.data || error.message);
+    const status = error.response?.status || error.status || 500;
+    res.status(status).json({ success: false, message: extractErrorMessage(error) });
+};
 
 export const generateArticle=async(req,res)=>{
     try{
@@ -16,16 +32,19 @@ export const generateArticle=async(req,res)=>{
     const {prompt,length}=req.body;
     const free_usage=req.free_usage;
     const plan=req.plan;
-    if(plan!='premium'&&free_usage>=10){
+    if(plan!='basic'&&free_usage>=10){
         return res.json({success:false,message:"limit reached upgrade to continue"})
     }
    
 
 
-const response = await AI.chat.completions.create({
-    model: "gemini-2.0-flash",
+const response = await groq.chat.completions.create({
+    model: "llama-3.1-8b-instant",
     messages: [
-        
+        {
+            role: "system",
+            content: "You are a helpful writing assistant who produces clear, engaging articles."
+        },
         {
             role: "user",
             content: prompt
@@ -37,7 +56,7 @@ const response = await AI.chat.completions.create({
 const content=response.choices[0].message.content;
 await sql `INSERT INTO creations (user_id,prompt,content,type)
 VALUES (${userId}, ${prompt}, ${content},'article')`
-if(plan!='premium'){
+if(plan!='basic'){
     await clerkClient.users.updateUserMetadata(userId,{
         privateMetadata:{
             free_usage:free_usage+1,
@@ -47,9 +66,10 @@ if(plan!='premium'){
 }
  res.json({success:true,content})
     }
-    catch(error){
-        res.json({success:false,message:error.message})
-    }
+    catch (error) {
+  console.error('[generateArticle]', error.response?.data, error.response?.status);
+  handleControllerError('generateArticle', res, error);
+}
 
 }
 export const generateBlogTitle=async(req,res)=>{
@@ -58,16 +78,19 @@ export const generateBlogTitle=async(req,res)=>{
     const {prompt}=req.body;
     const free_usage=req.free_usage;
     const plan=req.plan;
-    if(plan!='premium'&&free_usage>=10){
+    if(plan!='basic'&&free_usage>=10){
         return res.json({success:false,message:"limit reached upgrade to continue"})
     }
    
 
 
-const response = await AI.chat.completions.create({
-    model: "gemini-2.0-flash",
+const response = await groq.chat.completions.create({
+    model: "llama-3.1-8b-instant",
     messages: [
-        
+        {
+            role: "system",
+            content: "You craft concise, catchy blog titles tailored to the user's topic."
+        },
         {
             role: "user",
             content: prompt,
@@ -79,7 +102,7 @@ const response = await AI.chat.completions.create({
 const content=response.choices[0].message.content;
 await sql `INSERT INTO creations (user_id,prompt,content,type)
 VALUES (${userId}, ${prompt}, ${content},'blog')`
-if(plan!='premium'){
+if(plan!='basic'){
     await clerkClient.users.updateUserMetadata(userId,{
         privateMetadata:{
             free_usage:free_usage+1,
@@ -90,7 +113,7 @@ if(plan!='premium'){
  res.json({success:true,content})
     }
     catch(error){
-        res.json({success:false,message:error.message})
+        handleControllerError('generateBlogTitle', res, error)
     }
 
 }
@@ -101,7 +124,7 @@ export const generateImage = async (req, res)=>{
         const { prompt, publish } = req.body;
         const plan = req.plan;
 
-        if(plan !== 'premium'){
+        if(plan !== 'basic'){
             return res.json({ success: false, message: "This feature is only available for premium subscriptions"})
         }
 
@@ -136,7 +159,7 @@ export const removeImageBackground = async (req, res)=>{
         const image = req.file;
         const plan = req.plan;
 
-        if(plan !== 'premium'){
+        if(plan !== 'basic'){
             return res.json({ success: false, message: "This feature is only available for premium subscriptions"})
         }
 
@@ -167,8 +190,8 @@ export const removeImageObject = async (req, res)=>{
         const image = req.file;
         const plan = req.plan;
 
-        if(plan !== 'premium'){
-            return res.json({ success: false, message: "This feature is only available for premium subscriptions"})
+        if(plan !== 'basic'){
+            return res.json({ success: false, message: "This feature is only available for paid subscriptions"})
         }
 
         const {public_id} = await cloudinary.uploader.upload(image.path)
@@ -195,8 +218,8 @@ export const resumeReview = async (req, res)=>{
         const resume = req.file;
         const plan = req.plan;
 
-        if(plan !== 'premium'){
-            return res.json({ success: false, message: "This feature is only available for premium subscriptions"})
+        if(plan !== 'basic'){
+            return res.json({ success: false, message: "This feature is only available for paid subscriptions"})
         }
 
         if(resume.size > 5 * 1024 * 1024){
@@ -208,9 +231,15 @@ export const resumeReview = async (req, res)=>{
 
         const prompt = `Review the following resume and provide constructive feedback on its strengths, weaknesses, and areas for improvement. Resume Content:\n\n${pdfData.text}`
 
-       const response = await AI.chat.completions.create({
-            model: "gemini-2.0-flash",
-            messages: [{ role: "user", content: prompt, } ],
+       const response = await groq.chat.completions.create({
+            model: "llama-3.1-8b-instant",
+            messages: [
+                {
+                    role: "system",
+                    content: "You are an expert career coach who provides constructive resume feedback."
+                },
+                { role: "user", content: prompt, }
+            ],
             temperature: 0.7,
             max_tokens: 1000,
         });

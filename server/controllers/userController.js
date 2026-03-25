@@ -1,4 +1,10 @@
 import sql from "../config/db.js";
+
+const handleUserControllerError = (label, res, error) => {
+    console.error(`[${label}]`, error.message, error.stack);
+    res.status(500).json({ success: false, message: error.message });
+};
+
 export const getUserCreations=async(req,res)=>{
     try {
         const {userId} =req.auth();
@@ -6,10 +12,7 @@ export const getUserCreations=async(req,res)=>{
     res.json({success:true,creations})
     }
     catch (error) {
-        res.json({success:true,message:error.message})
-        
-        
-        
+        handleUserControllerError('getUserCreations', res, error)
       }
 
 }
@@ -20,10 +23,7 @@ export const getPublishedCreations=async(req,res)=>{
     res.json({success:true,creations})
     }
     catch (error) {
-        res.json({success:true,message:error.message})
-        
-        
-        
+        handleUserControllerError('getPublishedCreations', res, error)
       }
 
 }
